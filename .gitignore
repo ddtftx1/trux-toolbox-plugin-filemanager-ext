@@ -1,0 +1,3 @@
+# 编译产物与打包输出（scripts/build-deb.sh 每次构建都会重建）
+/build/
+*.deb

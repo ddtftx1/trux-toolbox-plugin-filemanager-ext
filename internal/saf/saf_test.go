@@ -1,0 +1,372 @@
+// saf_test.go 覆盖 termux-saf-* 封装：fake 命令注入、stderr 噪声、取消、rm 退出码、
+// 目录 Size 与本地列表持久化。
+package saf
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/execx"
+)
+
+type call struct {
+	name  string
+	args  []string
+	stdin []byte
+}
+
+type fakeRunner struct {
+	lookPath func(name string) (string, error)
+	run      func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error)
+
+	calls     []call
+	deadlines map[string]time.Duration
+}
+
+func (f *fakeRunner) LookPath(name string) (string, error) {
+	if f.lookPath != nil {
+		return f.lookPath(name)
+	}
+	return "/fake/" + name, nil
+}
+
+func (f *fakeRunner) Run(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+	if f.deadlines == nil {
+		f.deadlines = map[string]time.Duration{}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		f.deadlines[name] = time.Until(deadline)
+	}
+	f.calls = append(f.calls, call{name: name, args: args, stdin: stdin})
+	if f.run != nil {
+		return f.run(ctx, name, args, stdin)
+	}
+	return execx.Result{}, nil
+}
+
+func (f *fakeRunner) find(name string) (call, bool) {
+	for _, c := range f.calls {
+		if c.name == name {
+			return c, true
+		}
+	}
+	return call{}, false
+}
+
+func TestAvailable(t *testing.T) {
+	client := New(&fakeRunner{lookPath: func(string) (string, error) { return "/fake/ls", nil }}, t.TempDir())
+	if !client.Available() {
+		t.Error("LookPath 成功时 Available 应为 true")
+	}
+	missing := New(&fakeRunner{lookPath: func(string) (string, error) { return "", errors.New("not found") }}, t.TempDir())
+	if missing.Available() {
+		t.Error("LookPath 失败时 Available 应为 false")
+	}
+}
+
+// TestDirsParsesDirectorySizeAndModTime 覆盖目录无 length → Size=-1。
+func TestDirsParsesDirectorySizeAndModTime(t *testing.T) {
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte(`[
+			{"name":"ubuntu","type":"vnd.android.document/directory","uri":"content://x/tree/%2F","last_modified":1795358911000},
+			{"name":"a.txt","type":"text/plain","uri":"content://x/document/a","last_modified":1795358912000,"length":123}
+		]`)}, nil
+	}}
+	client := New(runner, t.TempDir())
+
+	entries, err := client.Dirs(context.Background())
+	if err != nil {
+		t.Fatalf("Dirs 失败：%v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d", len(entries))
+	}
+	dir := entries[0]
+	if !dir.IsDir {
+		t.Error("目录 IsDir = false")
+	}
+	if dir.Size != -1 {
+		t.Errorf("目录 Size = %d，期望 -1", dir.Size)
+	}
+	if dir.ModTime.UnixMilli() != 1795358911000 {
+		t.Errorf("目录 ModTime = %v", dir.ModTime)
+	}
+	file := entries[1]
+	if file.IsDir {
+		t.Error("文件 IsDir = true")
+	}
+	if file.Size != 123 {
+		t.Errorf("文件 Size = %d，期望 123", file.Size)
+	}
+}
+
+// TestListIgnoresStderrNoise 覆盖「stderr 噪声但 stdout 合法 → 成功」。
+func TestListIgnoresStderrNoise(t *testing.T) {
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		return execx.Result{
+			Stdout: []byte(`[{"name":"f","type":"text/plain","uri":"u","length":1}]`),
+			Stderr: []byte("Unsupported argument type: --el api_server_starttime 123\n"),
+		}, nil
+	}}
+	client := New(runner, t.TempDir())
+	entries, err := client.List(context.Background(), "content://dir")
+	if err != nil {
+		t.Fatalf("stderr 噪声不应导致失败：%v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "f" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
+
+func TestListEmptyStdoutIsEmpty(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte("  \n")}, nil
+	}}
+	client := New(runner, t.TempDir())
+	entries, err := client.List(context.Background(), "u")
+	if err != nil || entries != nil {
+		t.Errorf("空 stdout 应返回空列表：%+v, %v", entries, err)
+	}
+}
+
+func TestListMalformedJSON(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte("not json")}, nil
+	}}
+	client := New(runner, t.TempDir())
+	if _, err := client.List(context.Background(), "u"); err == nil {
+		t.Fatal("非法 JSON 应报错")
+	}
+}
+
+// TestAddCanceledOnEmptyStdout 覆盖「stdout 空 + exit 0 → 取消」。
+func TestAddCanceledOnEmptyStdout(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte(""), ExitCode: 0}, nil
+	}}
+	client := New(runner, t.TempDir())
+	_, err := client.Add(context.Background())
+	if !errors.Is(err, ErrCanceled) {
+		t.Fatalf("应返回 ErrCanceled，得到 %v", err)
+	}
+}
+
+// TestAddTimeoutIs180s 覆盖 managedir 的超时是 180s。
+func TestAddTimeoutIs180s(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte("")}, nil // 取消，避免继续调 Dirs
+	}}
+	client := New(runner, t.TempDir())
+	_, _ = client.Add(context.Background())
+	remaining, ok := runner.deadlines[cmdManagedir]
+	if !ok {
+		t.Fatal("没有记录 managedir 的 deadline")
+	}
+	if remaining < 170*time.Second || remaining > 180*time.Second {
+		t.Errorf("managedir 超时剩余 = %v，期望约 180s", remaining)
+	}
+}
+
+// TestDefaultTimeoutIs20s 覆盖普通 SAF 操作超时 20s。
+func TestDefaultTimeoutIs20s(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte("[]")}, nil
+	}}
+	client := New(runner, t.TempDir())
+	if _, err := client.List(context.Background(), "u"); err != nil {
+		t.Fatal(err)
+	}
+	remaining := runner.deadlines[cmdLS]
+	if remaining <= 0 || remaining > 20*time.Second {
+		t.Errorf("ls 超时剩余 = %v，期望约 20s", remaining)
+	}
+}
+
+// TestRemoveExitCodesDifferentMessages 覆盖 rm 退出码 1/2 不同提示。
+func TestRemoveExitCodesDifferentMessages(t *testing.T) {
+	code := 0
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		return execx.Result{ExitCode: code}, nil
+	}}
+	client := New(runner, t.TempDir())
+
+	code = 0
+	if err := client.Remove(context.Background(), "u"); err != nil {
+		t.Fatalf("退出码 0 应成功：%v", err)
+	}
+
+	code = 1
+	err1 := client.Remove(context.Background(), "u")
+	if err1 == nil || !errors.Is(err1, ErrRemoveFailed) || !strings.Contains(err1.Error(), "退出码 1") {
+		t.Fatalf("退出码 1 错误 = %v", err1)
+	}
+
+	code = 2
+	err2 := client.Remove(context.Background(), "u")
+	if err2 == nil || !errors.Is(err2, ErrRemoveFailed) || !strings.Contains(err2.Error(), "退出码 2") {
+		t.Fatalf("退出码 2 错误 = %v", err2)
+	}
+	if err1.Error() == err2.Error() {
+		t.Errorf("退出码 1/2 的提示不应相同：%q", err1.Error())
+	}
+}
+
+// TestReadWriteCreateMkdirArguments 覆盖命令与参数/ stdin 透传。
+func TestReadWriteCreateMkdirArguments(t *testing.T) {
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		switch name {
+		case cmdRead:
+			return execx.Result{Stdout: []byte("file-body")}, nil
+		case cmdWrite, cmdCreate, cmdMkdir:
+			return execx.Result{}, nil
+		default:
+			return execx.Result{}, nil
+		}
+	}}
+	client := New(runner, t.TempDir())
+
+	data, err := client.Read(context.Background(), "content://f")
+	if err != nil || string(data) != "file-body" {
+		t.Fatalf("Read = %q, %v", data, err)
+	}
+	if err := client.Write(context.Background(), "content://f", []byte("new")); err != nil {
+		t.Fatalf("Write 失败：%v", err)
+	}
+	writeCall, _ := runner.find(cmdWrite)
+	if string(writeCall.stdin) != "new" || len(writeCall.args) != 1 || writeCall.args[0] != "content://f" {
+		t.Errorf("Write 调用 = %+v", writeCall)
+	}
+
+	if err := client.Create(context.Background(), "content://dir", "a.txt"); err != nil {
+		t.Fatalf("Create 失败：%v", err)
+	}
+	createCall, _ := runner.find(cmdCreate)
+	if strings.Join(createCall.args, "|") != "content://dir|a.txt" {
+		t.Errorf("Create 参数 = %v", createCall.args)
+	}
+
+	if err := client.Mkdir(context.Background(), "content://dir", "sub"); err != nil {
+		t.Fatalf("Mkdir 失败：%v", err)
+	}
+	mkdirCall, _ := runner.find(cmdMkdir)
+	if strings.Join(mkdirCall.args, "|") != "content://dir|sub" {
+		t.Errorf("Mkdir 参数 = %v", mkdirCall.args)
+	}
+}
+
+func TestStatParsesObject(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{Stdout: []byte(`{"name":"x","type":"vnd.android.document/directory","uri":"u","last_modified":1000}`)}, nil
+	}}
+	client := New(runner, t.TempDir())
+	entry, err := client.Stat(context.Background(), "u")
+	if err != nil {
+		t.Fatalf("Stat 失败：%v", err)
+	}
+	if !entry.IsDir || entry.Size != -1 {
+		t.Errorf("entry = %+v", entry)
+	}
+}
+
+// TestAddUsesDirsName 覆盖新增目录优先用 termux-saf-dirs 返回的名字，并写入本地列表。
+func TestAddUsesDirsName(t *testing.T) {
+	home := t.TempDir()
+	fixedNow := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		switch name {
+		case cmdManagedir:
+			return execx.Result{Stdout: []byte("content://tree/downloads\n")}, nil
+		case cmdDirs:
+			return execx.Result{Stdout: []byte(`[{"name":"下载","type":"vnd.android.document/directory","uri":"content://tree/downloads"}]`)}, nil
+		default:
+			return execx.Result{}, nil
+		}
+	}}
+	client := New(runner, home)
+	client.Now = func() time.Time { return fixedNow }
+
+	entry, err := client.Add(context.Background())
+	if err != nil {
+		t.Fatalf("Add 失败：%v", err)
+	}
+	if entry.Name != "下载" || entry.URI != "content://tree/downloads" {
+		t.Errorf("entry = %+v", entry)
+	}
+	if !entry.AddedAt.Equal(fixedNow) {
+		t.Errorf("AddedAt = %v", entry.AddedAt)
+	}
+	stored := client.StorePath()
+	if want := filepath.Join(home, ".config", "trux-toolbox", "storage.json"); stored != want {
+		t.Errorf("StorePath = %q，期望 %q", stored, want)
+	}
+	data, err := os.ReadFile(stored)
+	if err != nil {
+		t.Fatalf("storage.json 未写入：%v", err)
+	}
+	if !strings.Contains(string(data), "content://tree/downloads") {
+		t.Errorf("storage.json = %s", data)
+	}
+}
+
+func TestStoredDirsRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	client := New(&fakeRunner{}, home)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	first := StoredDir{Name: "A", URI: "content://a", AddedAt: now}
+	if err := client.AddStored(first); err != nil {
+		t.Fatalf("AddStored 失败：%v", err)
+	}
+	if err := client.AddStored(StoredDir{Name: "B", URI: "content://b", AddedAt: now}); err != nil {
+		t.Fatalf("AddStored 失败：%v", err)
+	}
+	// 同 URI 再添加应替换而不是重复。
+	if err := client.AddStored(StoredDir{Name: "A2", URI: "content://a", AddedAt: now}); err != nil {
+		t.Fatalf("AddStored 失败：%v", err)
+	}
+
+	stored, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("LoadStored 失败：%v", err)
+	}
+	if len(stored) != 2 {
+		t.Fatalf("stored = %+v，期望 2 项", stored)
+	}
+	if stored[0].Name != "A2" {
+		t.Errorf("同 URI 应替换：%+v", stored[0])
+	}
+
+	if err := client.RemoveStored("content://b"); err != nil {
+		t.Fatalf("RemoveStored 失败：%v", err)
+	}
+	stored, err = client.LoadStored()
+	if err != nil || len(stored) != 1 || stored[0].URI != "content://a" {
+		t.Errorf("移除后 stored = %+v, err = %v", stored, err)
+	}
+}
+
+func TestLoadStoredMissingFile(t *testing.T) {
+	client := New(&fakeRunner{}, t.TempDir())
+	stored, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("文件不存在不应报错（PK：干净安装）：%v", err)
+	}
+	if len(stored) != 0 {
+		t.Errorf("stored = %+v", stored)
+	}
+}
+
+func TestCommandFailureMessage(t *testing.T) {
+	runner := &fakeRunner{run: func(context.Context, string, []string, []byte) (execx.Result, error) {
+		return execx.Result{ExitCode: 5}, nil
+	}}
+	client := New(runner, t.TempDir())
+	if _, err := client.Dirs(context.Background()); err == nil || !strings.Contains(err.Error(), "退出码 5") {
+		t.Fatalf("Dirs 非零退出错误 = %v", err)
+	}
+}
