@@ -4,6 +4,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,9 @@ func loadManifest(t *testing.T) manifestDoc {
 	return doc
 }
 
+// semverShape 是 x.y.z 形式的版本号（FIX-06）。
+var semverShape = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
 func TestManifestFusionFields(t *testing.T) {
 	doc := loadManifest(t)
 
@@ -53,11 +57,13 @@ func TestManifestFusionFields(t *testing.T) {
 	if doc.Name != "filemanager-ext" || doc.Display != "文件扩展" {
 		t.Errorf("name/display = %q/%q", doc.Name, doc.Display)
 	}
-	if doc.Version != "0.3.2" {
-		t.Errorf("manifest version = %q，期望 0.3.0", doc.Version)
+	// 版本号不写死字面量（FIX-06）：只校两处一致 + 形如 x.y.z。
+	// 硬编码会让「改版本号」变成「改测试」，且 CI 会因忘记改测试而失败。
+	if doc.Version != version {
+		t.Errorf("manifest version = %q，main.version = %q，两者必须一致", doc.Version, version)
 	}
-	if version != "0.3.2" {
-		t.Errorf("main.version = %q，期望 0.3.0", version)
+	if !semverShape.MatchString(doc.Version) {
+		t.Errorf("version = %q，应为 x.y.z 形式", doc.Version)
 	}
 	if doc.Entry != "bin/filemanager-ext" {
 		t.Errorf("entry = %q", doc.Entry)
