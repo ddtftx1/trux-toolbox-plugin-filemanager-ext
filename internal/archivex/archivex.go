@@ -148,6 +148,21 @@ func (e *CommandError) Error() string {
 	return fmt.Sprintf("%s 执行失败（退出码 %d）：\n%s", e.Tool, e.ExitCode, e.Stderr)
 }
 
+// LastStderrLine 返回 stderr 最后一行（最多 200 个字符），供融合模式（P-EXT-02）
+// 用一行中文 error 展示工具错误；没有 stderr 时返回空串。
+func (e *CommandError) LastStderrLine() string {
+	if strings.TrimSpace(e.Stderr) == "" {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(e.Stderr, "\r\n"), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	runes := []rune(line)
+	if len(runes) > 200 {
+		line = string(runes[:200])
+	}
+	return line
+}
+
 // Detect 按最长后缀优先识别 path 的归档格式。
 func Detect(path string) (Format, error) {
 	lower := strings.ToLower(path)

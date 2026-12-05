@@ -242,3 +242,19 @@ func TestExtractScreenWithFakeTar(t *testing.T) {
 		t.Errorf("输出 = %q", out.String())
 	}
 }
+
+// TestRunStorageOnly 覆盖 --op storage：直接进本地存储界面，不显示本包入口菜单。
+func TestRunStorageOnly(t *testing.T) {
+	runner := fakeRunner{lookPath: func(string) (string, error) { return "", errors.New("not found") }}
+	application, out := newTestApp(t, "0\n", runner, t.TempDir(), nil)
+	if err := application.RunStorage(context.Background()); err != nil {
+		t.Fatalf("RunStorage 失败：%v", err)
+	}
+	text := out.String()
+	if strings.Contains(text, "扩展解压") {
+		t.Errorf("RunStorage 不应显示入口菜单：%q", text)
+	}
+	if !strings.Contains(text, "termux-api") {
+		t.Errorf("缺少 termux-api 时应提示：%q", text)
+	}
+}

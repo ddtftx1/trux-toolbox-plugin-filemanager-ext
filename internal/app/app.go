@@ -81,6 +81,13 @@ func (a *App) Run(ctx context.Context) error {
 	}
 }
 
+// RunStorage 只进入「本地存储（SAF）」界面（融合模式 --op storage 用），
+// 不显示本包入口菜单。
+func (a *App) RunStorage(ctx context.Context) error {
+	a.safScreen(ctx)
+	return nil
+}
+
 // extractScreen 是「扩展解压」界面。
 func (a *App) extractScreen(ctx context.Context) {
 	input, err := a.session.Prompt("要解压的文件路径", a.defaultPath())

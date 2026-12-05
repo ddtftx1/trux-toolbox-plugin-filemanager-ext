@@ -36,11 +36,15 @@ type Request struct {
 }
 
 // Response 是附加包写到 stdout 最后一行、供主包解析的结果。
+//
+// Data 用于融合模式（P-EXT-02）携带结构化结果，例如 hash 的
+// {"algo":"MD5","value":"..."}；其它结果行省略该字段。
 type Response struct {
 	Schema int    `json:"schema"`
 	OK     bool   `json:"ok"`
 	Exit   int    `json:"exit"`
 	Error  string `json:"error,omitempty"`
+	Data   any    `json:"data,omitempty"`
 }
 
 // ReadRequest 从 r 读取一行 JSON 请求并校验 schema/op。

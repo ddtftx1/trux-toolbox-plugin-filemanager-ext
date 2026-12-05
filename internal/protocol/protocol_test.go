@@ -106,3 +106,26 @@ func TestFailureIsNotSuccess(t *testing.T) {
 		t.Errorf("Failure() = %+v", resp)
 	}
 }
+
+func TestWriteResponseWithData(t *testing.T) {
+	var buf bytes.Buffer
+	resp := Response{Schema: SchemaVersion, OK: true, Exit: 0, Data: map[string]string{"algo": "MD5", "value": "abc"}}
+	if err := WriteResponse(&buf, resp); err != nil {
+		t.Fatalf("WriteResponse 失败：%v", err)
+	}
+	line := strings.TrimSpace(buf.String())
+	if !strings.Contains(line, `"data":{"algo":"MD5","value":"abc"}`) {
+		t.Errorf("结果行 = %s", line)
+	}
+	if strings.Count(buf.String(), "\n") != 1 {
+		t.Errorf("结果行必须恰好一行：%q", buf.String())
+	}
+
+	var plain bytes.Buffer
+	if err := WriteResponse(&plain, Success()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.String(), `"data"`) {
+		t.Errorf("无数据时不应输出 data 字段：%q", plain.String())
+	}
+}
