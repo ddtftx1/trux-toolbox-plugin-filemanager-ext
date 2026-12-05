@@ -1,6 +1,6 @@
 # trux-toolbox-plugin-filemanager-ext
 
-这个目录是**文件管理器扩展附加包**的工作区（目前还只是一个空目录 + 提示词存放处）。
+这个目录是**文件管理器扩展附加包**的工作区。已完成第一版实现（扩展归档 / 扩展校验 / 本地存储），可构建 deb。
 
 ## 当前状态
 
@@ -10,14 +10,14 @@
 | display | `文件扩展` |
 | deb 包名 | `trux-toolbox-plugin-filemanager-ext` |
 | GitHub 仓库名 | `trux-toolbox-plugin-filemanager-ext` |
-| 版本 | 尚未开始（0.0.0）|
+| 版本 | `0.1.0`（已实现，本地提交 `7e91901`）|
 
 ## 目录约定
 
 ```
 .├── README.md                       本文件
 ├── FIX-02-main-hotfix.md           主包热修提示词（BUG-016 / BUG-017）
-└── (以后) 附加包本体代码
+├── main.go / manifest.json / go.mod   附加包本体
 ```
 
 **这个目录里放两类东西：**
