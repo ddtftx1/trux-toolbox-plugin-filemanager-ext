@@ -302,7 +302,7 @@ func TestAddUsesDirsName(t *testing.T) {
 		t.Errorf("AddedAt = %v", entry.AddedAt)
 	}
 	stored := client.StorePath()
-	if want := filepath.Join(home, ".config", "trux-toolbox", "storage.json"); stored != want {
+	if want := filepath.Join(home, ".config", "trux-toolbox", "plugins", "filemanager-ext", "storage.json"); stored != want {
 		t.Errorf("StorePath = %q，期望 %q", stored, want)
 	}
 	data, err := os.ReadFile(stored)
@@ -413,9 +413,14 @@ func TestAddLabelDedupe(t *testing.T) {
 	}
 }
 
+// storeDir 返回插件私有配置目录（FIX-05）。
+func storeDir(home string) string {
+	return filepath.Join(home, ".config", "trux-toolbox", "plugins", "filemanager-ext")
+}
+
 func writeRawStorage(t *testing.T, home, content string) {
 	t.Helper()
-	dir := filepath.Join(home, ".config", "trux-toolbox")
+	dir := storeDir(home)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("创建配置目录失败：%v", err)
 	}
@@ -426,11 +431,61 @@ func writeRawStorage(t *testing.T, home, content string) {
 
 func readRawStorage(t *testing.T, home string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, ".config", "trux-toolbox", "storage.json"))
+	data, err := os.ReadFile(filepath.Join(storeDir(home), "storage.json"))
 	if err != nil {
 		t.Fatalf("读 storage.json 失败：%v", err)
 	}
 	return string(data)
+}
+
+// writeLegacyStorage 写 0.3.2 及更早的旧路径文件（FIX-05 迁移源）。
+func writeLegacyStorage(t *testing.T, home, content string) {
+	t.Helper()
+	dir := filepath.Join(home, ".config", "trux-toolbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("创建旧配置目录失败：%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "storage.json"), []byte(content), 0o644); err != nil {
+		t.Fatalf("写旧 storage.json 失败：%v", err)
+	}
+}
+
+// TestLoadMigratesLegacyStore 覆盖 FIX-05：旧路径自动迁移到插件私有目录。
+func TestLoadMigratesLegacyStore(t *testing.T) {
+	home := t.TempDir()
+	legacy := `{"directories":[{"name":"Download","uri":"content://tree/dl","added_at":"2026-12-05T00:00:00Z"}]}`
+	writeLegacyStorage(t, home, legacy)
+
+	client := New(&fakeRunner{}, home)
+	dirs, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("LoadStored 失败：%v", err)
+	}
+	if len(dirs) != 1 || dirs[0].Name != "Download" {
+		t.Fatalf("迁移后内容 = %+v", dirs)
+	}
+	if data := readRawStorage(t, home); !strings.Contains(data, "content://tree/dl") {
+		t.Errorf("新路径内容 = %s", data)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "trux-toolbox", "storage.json")); !os.IsNotExist(err) {
+		t.Errorf("旧文件应已删除，err = %v", err)
+	}
+}
+
+// TestLoadKeepsNewStoreWhenBothExist 覆盖 FIX-05：新旧同时存在时以新为准，不覆盖。
+func TestLoadKeepsNewStoreWhenBothExist(t *testing.T) {
+	home := t.TempDir()
+	writeLegacyStorage(t, home, `{"directories":[{"name":"Legacy","uri":"content://legacy","added_at":"2026-12-05T00:00:00Z"}]}`)
+	writeRawStorage(t, home, `{"directories":[{"name":"New","uri":"content://new","added_at":"2026-12-05T00:00:00Z"}]}`)
+
+	client := New(&fakeRunner{}, home)
+	dirs, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("LoadStored 失败：%v", err)
+	}
+	if len(dirs) != 1 || dirs[0].Name != "New" {
+		t.Fatalf("应使用新路径内容，得到 %+v", dirs)
+	}
 }
 
 // TestLoadNormalizesOldSlashLabel 覆盖真实旧配置 name="/" → 存储根、持久化、并可用 saf:/存储根 解析。

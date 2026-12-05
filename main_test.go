@@ -298,11 +298,14 @@ func TestRunWithSAFRootsNormalizesSlashLabel(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	storagePath := filepath.Join(configDir, "storage.json")
+	// 旧路径（0.3.2 及更早），用于验证 FIX-05 迁移 + task-59 归一化。
+	legacyPath := filepath.Join(configDir, "storage.json")
 	oldConfig := `{"directories":[{"name":"/","uri":"content://root/","added_at":"2026-12-05T00:00:00Z"}]}`
-	if err := os.WriteFile(storagePath, []byte(oldConfig), 0o644); err != nil {
+	if err := os.WriteFile(legacyPath, []byte(oldConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 迁移后的新路径（FIX-05）。
+	storagePath := filepath.Join(configDir, "plugins", "filemanager-ext", "storage.json")
 
 	runner := runtimeFakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
 		if name == "termux-saf-ls" {

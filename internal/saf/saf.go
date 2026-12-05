@@ -44,7 +44,14 @@ const (
 	// defaultTimeout 是普通 SAF 操作的超时。
 	defaultTimeout = 20 * time.Second
 	// storageRelPath 是本地列表相对 $HOME 的路径（PK-09：用户配置不写 $PREFIX）。
-	storageRelPath = ".config/trux-toolbox/storage.json"
+	//
+	// 路径归属（FIX-05）：插件私有数据一律放 plugins/<包名>/ 子目录，
+	// 不占用 ~/.config/trux-toolbox/ 的根命名空间（那里只属于主包的
+	// config.json / packs.json）。附加包功能数据混在主包配置目录根下，
+	// 语义上违背 V-04「功能归附加包」。
+	storageRelPath = ".config/trux-toolbox/plugins/filemanager-ext/storage.json"
+	// legacyStorageRelPath 是 0.3.2 及更早版本的路径，加载时一次性迁移（FIX-05）。
+	legacyStorageRelPath = ".config/trux-toolbox/storage.json"
 	// fallbackLabel 是 SAF 目录名不可用时的安全显示名（v0.3.2）。
 	//
 	// termux-saf-managedir 选择容器根目录时会返回 name="/"，直接作为 label 会让主包
@@ -107,7 +114,7 @@ type Root struct {
 	URI   string `json:"uri"`
 }
 
-// storageFile 是 ~/.config/trux-toolbox/storage.json 的结构。
+// storageFile 是 storage.json 的结构（路径见 storageRelPath）。
 type storageFile struct {
 	Directories []StoredDir `json:"directories"`
 }
@@ -421,11 +428,40 @@ func (c *Client) StorePath() string {
 	return filepath.Join(home, storageRelPath)
 }
 
+// migrateLegacyStore 把 0.3.2 及更早的 ~/.config/trux-toolbox/storage.json
+// 迁移到插件私有路径（FIX-05）。幂等：新文件已存在或旧文件不存在时不动。
+//
+// 迁移失败时静默放弃，不阻断加载（旧文件仍在，下次还能再试）；
+// 迁移成功后删除旧文件，避免主包配置目录残留插件数据。
+func (c *Client) migrateLegacyStore() {
+	home := c.HomeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	oldPath := filepath.Join(home, legacyStorageRelPath)
+	newPath := filepath.Join(home, storageRelPath)
+	if _, err := os.Stat(newPath); err == nil {
+		return
+	}
+	data, err := os.ReadFile(oldPath)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(newPath, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Remove(oldPath)
+}
+
 // LoadStored 读取本地列表；文件不存在返回空且不报错。
 //
 // v0.3.2：加载时归一化 label（空、仅空白、"//"、含 "/" → "存储根"，重名加 (2)），
 // 并把归一化结果持久化，保证 saf-roots 输出的 label 与 saf:/<label> 解析一致。
 func (c *Client) LoadStored() ([]StoredDir, error) {
+	c.migrateLegacyStore()
 	data, err := os.ReadFile(c.StorePath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "filemanager-ext",
   "display": "文件扩展",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "entry": "bin/filemanager-ext",
   "args": [],
   "timeout_sec": 300,

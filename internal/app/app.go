@@ -24,7 +24,7 @@ import (
 type Options struct {
 	// Runner 用于执行外部命令（archivex / saf）。
 	Runner execx.Runner
-	// HomeDir 用于本地存储列表（~/.config/trux-toolbox/storage.json）。
+	// HomeDir 用于本地存储列表（~/.config/trux-toolbox/plugins/filemanager-ext/storage.json）。
 	HomeDir string
 	// Now 可注入时钟。
 	Now func() time.Time
