@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/execx"
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/safpath"
 )
 
 type call struct {
@@ -409,5 +410,167 @@ func TestAddLabelDedupe(t *testing.T) {
 	}
 	if stored[0].Name != "Download" || stored[1].Name != "Download (2)" {
 		t.Errorf("持久化 label = %+v", stored)
+	}
+}
+
+func writeRawStorage(t *testing.T, home, content string) {
+	t.Helper()
+	dir := filepath.Join(home, ".config", "trux-toolbox")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("创建配置目录失败：%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "storage.json"), []byte(content), 0o644); err != nil {
+		t.Fatalf("写 storage.json 失败：%v", err)
+	}
+}
+
+func readRawStorage(t *testing.T, home string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ".config", "trux-toolbox", "storage.json"))
+	if err != nil {
+		t.Fatalf("读 storage.json 失败：%v", err)
+	}
+	return string(data)
+}
+
+// TestLoadNormalizesOldSlashLabel 覆盖真实旧配置 name="/" → 存储根、持久化、并可用 saf:/存储根 解析。
+func TestLoadNormalizesOldSlashLabel(t *testing.T) {
+	home := t.TempDir()
+	writeRawStorage(t, home, `{"directories":[{"name":"/","uri":"content://root/","added_at":"2026-12-05T00:00:00Z"}]}`)
+
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		if name == cmdLS {
+			return execx.Result{Stdout: []byte(`[{"name":"a.txt","type":"text/plain","uri":"content://root/a.txt","length":1}]`)}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	client := New(runner, home)
+
+	stored, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("LoadStored 失败：%v", err)
+	}
+	if len(stored) != 1 || stored[0].Name != fallbackLabel {
+		t.Fatalf("stored = %+v，期望 name=%q", stored, fallbackLabel)
+	}
+	if stored[0].URI != "content://root/" {
+		t.Errorf("URI 不应被改：%q", stored[0].URI)
+	}
+	if raw := readRawStorage(t, home); !strings.Contains(raw, `"name": "存储根"`) {
+		t.Errorf("应持久化归一化后的 name：%s", raw)
+	}
+
+	roots, err := client.RootsList()
+	if err != nil || len(roots) != 1 || roots[0].Label != fallbackLabel {
+		t.Fatalf("roots = %+v, err = %v", roots, err)
+	}
+
+	path, err := safpath.Parse("saf:/" + fallbackLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := client.ListPath(context.Background(), path)
+	if err != nil {
+		t.Fatalf("saf:/%s 解析失败：%v", fallbackLabel, err)
+	}
+	if len(entries) != 1 || entries[0].Name != "a.txt" {
+		t.Errorf("entries = %+v", entries)
+	}
+}
+
+// TestLoadNormalizesDuplicatesAndPersists 覆盖多个非法 label 的重名后缀与稳定性。
+func TestLoadNormalizesDuplicatesAndPersists(t *testing.T) {
+	home := t.TempDir()
+	writeRawStorage(t, home, `{"directories":[
+		{"name":"/","uri":"content://a","added_at":"2026-12-05T00:00:00Z"},
+		{"name":"//","uri":"content://b","added_at":"2026-12-05T00:00:01Z"},
+		{"name":"","uri":"content://c","added_at":"2026-12-05T00:00:02Z"},
+		{"name":"   ","uri":"content://d","added_at":"2026-12-05T00:00:03Z"},
+		{"name":"a/b","uri":"content://e","added_at":"2026-12-05T00:00:04Z"}
+	]}`)
+	client := New(&fakeRunner{}, home)
+
+	stored, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("LoadStored 失败：%v", err)
+	}
+	want := []string{"存储根", "存储根 (2)", "存储根 (3)", "存储根 (4)", "存储根 (5)"}
+	if len(stored) != len(want) {
+		t.Fatalf("stored = %+v", stored)
+	}
+	for i, name := range want {
+		if stored[i].Name != name {
+			t.Errorf("stored[%d].Name = %q，期望 %q", i, stored[i].Name, name)
+		}
+	}
+	if stored[4].URI != "content://e" || stored[4].AddedAt.IsZero() {
+		t.Errorf("URI/added_at 应保留：%+v", stored[4])
+	}
+
+	firstPersisted := readRawStorage(t, home)
+	again, err := client.LoadStored()
+	if err != nil {
+		t.Fatalf("二次 LoadStored 失败：%v", err)
+	}
+	for i, name := range want {
+		if again[i].Name != name {
+			t.Errorf("二次加载 stored[%d].Name = %q", i, again[i].Name)
+		}
+	}
+	if secondPersisted := readRawStorage(t, home); secondPersisted != firstPersisted {
+		t.Errorf("二次加载不应再改写文件：\nfirst=%s\nsecond=%s", firstPersisted, secondPersisted)
+	}
+}
+
+// TestAddSlashDisplayName 覆盖添加目录时 termux-saf-managedir 返回 name="/" → 存储根 (2)。
+func TestAddSlashDisplayName(t *testing.T) {
+	home := t.TempDir()
+	currentURI := ""
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		switch name {
+		case cmdManagedir:
+			if currentURI == "" {
+				currentURI = "content://root"
+			} else {
+				currentURI = "content://root2"
+			}
+			return execx.Result{Stdout: []byte(currentURI + "\n")}, nil
+		case cmdDirs:
+			return execx.Result{Stdout: []byte(`[{"name":"/","type":"vnd.android.document/directory","uri":"` + currentURI + `"}]`)}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	client := New(runner, home)
+
+	first, err := client.Add(context.Background())
+	if err != nil || first.Name != fallbackLabel {
+		t.Fatalf("first add = %+v, err = %v", first, err)
+	}
+	second, err := client.Add(context.Background())
+	if err != nil || second.Name != fallbackLabel+" (2)" {
+		t.Fatalf("second add = %+v, err = %v", second, err)
+	}
+	stored, err := client.LoadStored()
+	if err != nil || len(stored) != 2 || stored[0].Name != fallbackLabel || stored[1].Name != fallbackLabel+" (2)" {
+		t.Fatalf("stored = %+v, err = %v", stored, err)
+	}
+}
+
+// TestNormalizeSafeLabel 覆盖 safeLabel 的边界输入。
+func TestNormalizeSafeLabel(t *testing.T) {
+	cases := map[string]string{
+		"":         fallbackLabel,
+		"   ":      fallbackLabel,
+		"/":        fallbackLabel,
+		"//":       fallbackLabel,
+		"a/b":      fallbackLabel,
+		"a\\b":     fallbackLabel,
+		"Download": "Download",
+		"存储根":      "存储根",
+	}
+	for input, want := range cases {
+		if got := safeLabel(input); got != want {
+			t.Errorf("safeLabel(%q) = %q，期望 %q", input, got, want)
+		}
 	}
 }

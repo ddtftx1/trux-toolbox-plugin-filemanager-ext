@@ -289,3 +289,53 @@ func TestRunWithSAFList(t *testing.T) {
 		t.Errorf("entry = %#v", entry)
 	}
 }
+
+// TestRunWithSAFRootsNormalizesSlashLabel 覆盖 task-59：旧 storage.json name="/"
+// 经 main 层 saf-roots 输出「存储根」，且 saf:/存储根 可列目录、配置已持久化。
+func TestRunWithSAFRootsNormalizesSlashLabel(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "trux-toolbox")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	storagePath := filepath.Join(configDir, "storage.json")
+	oldConfig := `{"directories":[{"name":"/","uri":"content://root/","added_at":"2026-12-05T00:00:00Z"}]}`
+	if err := os.WriteFile(storagePath, []byte(oldConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := runtimeFakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		if name == "termux-saf-ls" {
+			return execx.Result{Stdout: []byte(`[{"name":"a.txt","type":"text/plain","uri":"content://root/a.txt","length":1}]`)}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	withFakeRuntime(t, runner, home)
+
+	var rootsOut bytes.Buffer
+	if code := runWith(strings.NewReader(requestJSON(t, []string{"--op", "saf-roots"})), &rootsOut); code != 0 {
+		t.Fatalf("saf-roots exit = %d，result=%q", code, rootsOut.String())
+	}
+	resp := parseResult(t, rootsOut.String())
+	roots := resp.Data.(map[string]any)["roots"].([]any)
+	if len(roots) != 1 || roots[0].(map[string]any)["label"] != "存储根" {
+		t.Fatalf("roots = %#v", roots)
+	}
+
+	var listOut bytes.Buffer
+	if code := runWith(strings.NewReader(requestJSON(t, []string{"--op", "saf-list", "--path", "saf:/存储根"})), &listOut); code != 0 {
+		t.Fatalf("saf-list saf:/存储根 exit = %d，result=%q", code, listOut.String())
+	}
+	entries := parseResult(t, listOut.String()).Data.(map[string]any)["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["name"] != "a.txt" {
+		t.Fatalf("entries = %#v", entries)
+	}
+
+	persisted, err := os.ReadFile(storagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(persisted), "存储根") || strings.Contains(string(persisted), `"name": "/"`) {
+		t.Errorf("storage.json 应持久化归一化 name：%s", persisted)
+	}
+}

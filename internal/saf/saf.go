@@ -45,6 +45,11 @@ const (
 	defaultTimeout = 20 * time.Second
 	// storageRelPath 是本地列表相对 $HOME 的路径（PK-09：用户配置不写 $PREFIX）。
 	storageRelPath = ".config/trux-toolbox/storage.json"
+	// fallbackLabel 是 SAF 目录名不可用时的安全显示名（v0.3.2）。
+	//
+	// termux-saf-managedir 选择容器根目录时会返回 name="/"，直接作为 label 会让主包
+	// 拼出 saf:// 这种非法路径，因此空/仅空白/含 "/" 的名字统一映射为「存储根」。
+	fallbackLabel = "存储根"
 
 	cmdManagedir = "termux-saf-managedir"
 	cmdDirs      = "termux-saf-dirs"
@@ -417,6 +422,9 @@ func (c *Client) StorePath() string {
 }
 
 // LoadStored 读取本地列表；文件不存在返回空且不报错。
+//
+// v0.3.2：加载时归一化 label（空、仅空白、"//"、含 "/" → "存储根"，重名加 (2)），
+// 并把归一化结果持久化，保证 saf-roots 输出的 label 与 saf:/<label> 解析一致。
 func (c *Client) LoadStored() ([]StoredDir, error) {
 	data, err := os.ReadFile(c.StorePath())
 	if err != nil {
@@ -432,7 +440,57 @@ func (c *Client) LoadStored() ([]StoredDir, error) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("本地存储列表 JSON 损坏（可删除 %s 重建）：%w", c.StorePath(), err)
 	}
-	return file.Directories, nil
+	dirs, changed := normalizeStoredDirs(file.Directories)
+	if changed {
+		if err := c.saveStored(dirs); err != nil {
+			return nil, fmt.Errorf("持久化归一化后的本地存储列表失败：%w", err)
+		}
+	}
+	return dirs, nil
+}
+
+// normalizeStoredDirs 把历史/异常 label 归一化为可安全拼进 saf:/<label> 的显示名。
+//
+// 规则（task-59）：
+//   - 空、仅空白、"/"、"//"、含 "/"（以及防御性的 "\\"）→ fallbackLabel；
+//   - 归一化后重名按顺序追加 " (2)"、" (3)"…；
+//   - 返回是否发生了变化，调用方据此持久化（保留 URI/added_at）。
+func normalizeStoredDirs(dirs []StoredDir) ([]StoredDir, bool) {
+	if len(dirs) == 0 {
+		return dirs, false
+	}
+	normalized := make([]StoredDir, len(dirs))
+	copy(normalized, dirs)
+	used := make(map[string]struct{}, len(normalized))
+	changed := false
+	for i := range normalized {
+		base := safeLabel(normalized[i].Name)
+		label := base
+		if _, exists := used[label]; exists {
+			for suffix := 2; suffix <= 999; suffix++ {
+				candidate := fmt.Sprintf("%s (%d)", base, suffix)
+				if _, exists := used[candidate]; !exists {
+					label = candidate
+					break
+				}
+			}
+		}
+		used[label] = struct{}{}
+		if label != normalized[i].Name {
+			normalized[i].Name = label
+			changed = true
+		}
+	}
+	return normalized, changed
+}
+
+// safeLabel 返回可安全作为 saf:/<label> 段使用的显示名；不可用时回退「存储根」。
+func safeLabel(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.Contains(trimmed, "/") || strings.Contains(trimmed, "\\") {
+		return fallbackLabel
+	}
+	return trimmed
 }
 
 // AddStored 添加或更新（按 URI 去重）本地列表项。
@@ -514,12 +572,9 @@ func (c *Client) displayName(ctx context.Context, uri string) string {
 	return deriveName(uri)
 }
 
-// uniqueLabel 生成不冲突的显示名：重名自动追加 " (2)"、" (3)"…
+// uniqueLabel 生成不冲突的安全显示名：不可用名字回退「存储根」，重名追加 " (2)"…
 func (c *Client) uniqueLabel(base string) (string, error) {
-	base = sanitizeLabel(base)
-	if base == "" {
-		base = "本地存储"
-	}
+	base = safeLabel(base)
 	stored, err := c.LoadStored()
 	if err != nil {
 		return "", err
@@ -531,21 +586,13 @@ func (c *Client) uniqueLabel(base string) (string, error) {
 	if _, exists := used[base]; !exists {
 		return base, nil
 	}
-	for suffix := 2; suffix <= 99; suffix++ {
+	for suffix := 2; suffix <= 999; suffix++ {
 		candidate := fmt.Sprintf("%s (%d)", base, suffix)
 		if _, exists := used[candidate]; !exists {
 			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("同名目录过多，无法生成唯一显示名：%s", base)
-}
-
-// sanitizeLabel 去掉 label 中不适合出现在 saf:/<label> 路径里的字符。
-func sanitizeLabel(label string) string {
-	label = strings.TrimSpace(label)
-	label = strings.ReplaceAll(label, "/", "_")
-	label = strings.ReplaceAll(label, "\\", "_")
-	return strings.TrimSpace(label)
 }
 
 // deriveName 从 SAF URI 推导可读名称（解码 %2F 等）。
@@ -567,7 +614,7 @@ func deriveName(uri string) string {
 	if decoded, err := url.PathUnescape(segment); err == nil && decoded != "" {
 		return filepath.Base(decoded)
 	}
-	return "本地存储"
+	return fallbackLabel
 }
 
 // now 返回当前时间（可注入）。

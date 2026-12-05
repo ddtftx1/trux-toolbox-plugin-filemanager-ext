@@ -30,7 +30,7 @@ import (
 )
 
 // version 是包版本（与 manifest.json 保持一致）。
-const version = "0.3.1"
+const version = "0.3.2"
 
 // ttyPath 是交互界面使用的终端设备；主包已把真实终端交给附加包。
 const ttyPath = "/dev/tty"

@@ -53,10 +53,10 @@ func TestManifestFusionFields(t *testing.T) {
 	if doc.Name != "filemanager-ext" || doc.Display != "文件扩展" {
 		t.Errorf("name/display = %q/%q", doc.Name, doc.Display)
 	}
-	if doc.Version != "0.3.1" {
+	if doc.Version != "0.3.2" {
 		t.Errorf("manifest version = %q，期望 0.3.0", doc.Version)
 	}
-	if version != "0.3.1" {
+	if version != "0.3.2" {
 		t.Errorf("main.version = %q，期望 0.3.0", version)
 	}
 	if doc.Entry != "bin/filemanager-ext" {
