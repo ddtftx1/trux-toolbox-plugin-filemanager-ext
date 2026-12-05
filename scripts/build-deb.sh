@@ -94,7 +94,11 @@ command -v dpkg-deb >/dev/null 2>&1 || {
 mkdir -p "$BUILD/bin"
 (
 	cd "$ROOT"
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+# 必须 GOOS=android，不能写 linux：
+# Android 的 seccomp 不放行 faccessat2（syscall 439），GOOS=linux 编出的二进制
+# 在真机上第一次解压就会 SIGSYS 静默崩溃（连结果行都不输出）。
+# 2026-12-05 真机实测复现 + 修复验证，详见 BUILD-TARGET.md 与主包 docs/ENV.md E-12。
+	CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
 		go build -trimpath -ldflags="-s -w" -o "$BIN" .
 )
 chmod 0755 "$BIN"
