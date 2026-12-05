@@ -1,0 +1,60 @@
+name: build-deb
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.0.0-dev.{0}', github.run_number) }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22' }
+
+      - name: Format
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未通过 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      # GOOS 必须是 android：GOOS=linux 编出的二进制在真机上会因 seccomp
+      # 拦截 faccessat2 而 SIGSYS 崩溃（见 CHG-EXT-003 / BUILD-TARGET.md）。
+      # build-deb.sh 已写死 GOOS=android，这里不另外编译，直接用脚本。
+      - name: Package
+        run: ./scripts/build-deb.sh "${VERSION#v}"
+
+      - name: Verify target (must be android)
+        run: |
+          out="$(go version -m build/bin/filemanager-ext | grep GOOS || true)"
+          echo "$out"
+          case "$out" in
+            *GOOS=android*) echo "OK: GOOS=android" ;;
+            *) echo "FAIL: 二进制目标不是 android，真机会 SIGSYS 崩溃"; exit 1 ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: build/*.deb
+          if-no-files-found: error
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with: { files: build/*.deb }
