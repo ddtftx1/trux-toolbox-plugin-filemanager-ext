@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "filemanager-ext",
   "display": "文件扩展",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "entry": "bin/filemanager-ext",
   "args": [],
   "timeout_sec": 300,
@@ -14,7 +14,7 @@
   "capabilities": [
     {
       "kind": "archive",
-      "ops": ["unpack", "pack"],
+      "ops": ["unpack"],
       "formats": [
         ".tar",
         ".tar.bz2",
@@ -39,6 +39,24 @@
         ".wim",
         ".rpm",
         ".deb"
+      ]
+    },
+    {
+      "kind": "archive",
+      "ops": ["pack"],
+      "formats": [
+        ".tar",
+        ".tar.bz2",
+        ".tbz2",
+        ".tbz",
+        ".tar.xz",
+        ".txz",
+        ".tar.zst",
+        ".tzst",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".zst"
       ]
     },
     { "kind": "hash", "algos": ["MD5", "SHA-1", "SHA-512"] },

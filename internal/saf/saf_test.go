@@ -370,3 +370,44 @@ func TestCommandFailureMessage(t *testing.T) {
 		t.Fatalf("Dirs 非零退出错误 = %v", err)
 	}
 }
+
+// TestAddLabelDedupe 覆盖 label 重名自动加后缀（P-EXT-04 §2.2）。
+func TestAddLabelDedupe(t *testing.T) {
+	home := t.TempDir()
+	next := 0
+	runner := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		switch name {
+		case cmdManagedir:
+			next++
+			return execx.Result{Stdout: []byte("content://root/download" + string(rune('0'+next)))}, nil
+		case cmdDirs:
+			// 让 displayName 始终返回 Download
+			uri := "content://root/download" + string(rune('0'+next))
+			return execx.Result{Stdout: []byte(`[{"name":"Download","type":"vnd.android.document/directory","uri":"` + uri + `"}]`)}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	client := New(runner, home)
+
+	first, err := client.Add(context.Background())
+	if err != nil {
+		t.Fatalf("第一次 Add 失败：%v", err)
+	}
+	if first.Name != "Download" {
+		t.Errorf("first.Name = %q", first.Name)
+	}
+	second, err := client.Add(context.Background())
+	if err != nil {
+		t.Fatalf("第二次 Add 失败：%v", err)
+	}
+	if second.Name != "Download (2)" {
+		t.Errorf("重名应加后缀，得到 %q", second.Name)
+	}
+	stored, err := client.LoadStored()
+	if err != nil || len(stored) != 2 {
+		t.Fatalf("stored = %+v, err = %v", stored, err)
+	}
+	if stored[0].Name != "Download" || stored[1].Name != "Download (2)" {
+		t.Errorf("持久化 label = %+v", stored)
+	}
+}

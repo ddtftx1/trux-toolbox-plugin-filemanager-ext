@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"strings"
 )
@@ -76,4 +77,65 @@ func StderrTail(stderr []byte, lines int) string {
 		all[i] = strings.TrimSuffix(all[i], "\r")
 	}
 	return strings.Join(all, "\n")
+}
+
+// StreamRunner 是 Runner 的可选扩展：stdout 直接写到调用方 writer、stdin 直接取自
+// reader，避免大文件驻留内存（SAF read/write >100MB 要求）。
+type StreamRunner interface {
+	RunTo(ctx context.Context, name string, args []string, stdin io.Reader, stdout io.Writer) (Result, error)
+}
+
+// RunTo 优先使用 StreamRunner；fake Runner 未实现时退化为 Run + 内存拷贝，
+// 以便旧测试的 fake 继续工作。
+func RunTo(ctx context.Context, runner Runner, name string, args []string, stdin io.Reader, stdout io.Writer) (Result, error) {
+	if stream, ok := runner.(StreamRunner); ok {
+		return stream.RunTo(ctx, name, args, stdin, stdout)
+	}
+	var stdinBytes []byte
+	if stdin != nil {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return Result{}, err
+		}
+		stdinBytes = data
+	}
+	result, err := runner.Run(ctx, name, args, stdinBytes)
+	if err != nil {
+		return result, err
+	}
+	if stdout != nil && len(result.Stdout) > 0 {
+		if _, writeErr := stdout.Write(result.Stdout); writeErr != nil {
+			return result, writeErr
+		}
+	}
+	return result, nil
+}
+
+// RunTo 实现 StreamRunner：stdin/stdout 直连，stderr 捕获用于错误映射。
+func (OS) RunTo(ctx context.Context, name string, args []string, stdin io.Reader, stdout io.Writer) (Result, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	var stderr bytes.Buffer
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	cmd.Stdout = stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	result := Result{Stderr: stderr.Bytes()}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			result.ExitCode = exitErr.ExitCode()
+			return result, nil
+		}
+		return result, err
+	}
+	return result, nil
 }

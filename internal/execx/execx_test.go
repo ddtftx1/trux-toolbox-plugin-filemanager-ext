@@ -77,3 +77,37 @@ func TestStderrTail(t *testing.T) {
 		t.Errorf("应去掉 \\r：%q", got)
 	}
 }
+
+// fakePlainRunner 只实现 Runner（不实现 StreamRunner），用于验证 RunTo 的内存回退。
+type fakePlainRunner struct {
+	result Result
+}
+
+func (f fakePlainRunner) LookPath(name string) (string, error) { return "/fake/" + name, nil }
+func (f fakePlainRunner) Run(ctx context.Context, name string, args []string, stdin []byte) (Result, error) {
+	return f.result, nil
+}
+
+func TestRunToStreamsWithOS(t *testing.T) {
+	requireTools(t, "cat")
+	var stdout strings.Builder
+	result, err := RunTo(context.Background(), OS{}, "cat", nil, strings.NewReader("streamed"), &stdout)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("RunTo 失败：%v exit=%d", err, result.ExitCode)
+	}
+	if stdout.String() != "streamed" {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestRunToFallbackFake(t *testing.T) {
+	var stdout strings.Builder
+	runner := fakePlainRunner{result: Result{Stdout: []byte("from-fake")}}
+	result, err := RunTo(context.Background(), runner, "tool", nil, nil, &stdout)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("RunTo 回退失败：%v", err)
+	}
+	if stdout.String() != "from-fake" {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}

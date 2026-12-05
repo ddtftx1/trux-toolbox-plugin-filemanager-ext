@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,17 +24,25 @@ import (
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/execx"
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/fusion"
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/protocol"
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/saf"
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/storageui"
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/ui"
 )
 
 // version 是包版本（与 manifest.json 保持一致）。
-const version = "0.2.0"
+const version = "0.3.0"
 
 // ttyPath 是交互界面使用的终端设备；主包已把真实终端交给附加包。
 const ttyPath = "/dev/tty"
 
 // openTTYFunc 可被测试替换，避免依赖真实 /dev/tty。
 var openTTYFunc = openTTY
+
+// commandRunner / userHomeDir 可被测试替换，便于不依赖真实 termux-api/HOME。
+var (
+	commandRunner execx.Runner = execx.OS{}
+	userHomeDir                = os.UserHomeDir
+)
 
 func main() {
 	os.Exit(runWith(os.Stdin, os.Stdout))
@@ -56,7 +65,7 @@ func runWith(stdin io.Reader, stdout io.Writer) int {
 	return runInteractive(request, emitter)
 }
 
-// runFusion 执行无交互的融合模式任务（storage 除外）。
+// runFusion 执行无交互的融合模式任务（storage 走交互终端路径）。
 func runFusion(request protocol.Request, emitter *emitter) int {
 	args, err := fusion.Parse(request.Argv)
 	if err != nil {
@@ -65,11 +74,20 @@ func runFusion(request protocol.Request, emitter *emitter) int {
 	}
 	if args.Op == fusion.OpStorage {
 		// --op storage 允许拿 TTY 画 SAF 界面（PACKAGING 4.4）。
-		return runStorage(request, emitter)
+		return runStorage(request, emitter, args.NoTUI)
 	}
 
 	installNoTTYSignalHandler(emitter)
-	response := fusion.Execute(context.Background(), execx.OS{}, args)
+	ctx := context.Background()
+	var response protocol.Response
+	if fusion.IsSAFOp(args.Op) {
+		home, _ := userHomeDir()
+		mode := saf.DetectMode(ctx, commandRunner)
+		client := saf.NewWithMode(commandRunner, home, mode)
+		response = fusion.ExecuteSAF(ctx, client, args)
+	} else {
+		response = fusion.Execute(ctx, commandRunner, args)
+	}
 	emitter.finish(response)
 	if response.OK {
 		return 0
@@ -101,7 +119,10 @@ func runInteractive(request protocol.Request, emitter *emitter) int {
 }
 
 // runStorage 处理 --op storage：只进入本地存储（SAF）界面。
-func runStorage(request protocol.Request, emitter *emitter) int {
+//
+// P-EXT-04：默认用 bubbletea 管理界面；`--no-tui` 或 TERM 为空时降级为行式菜单
+// （CI/脚本调试用）。
+func runStorage(request protocol.Request, emitter *emitter, noTUI bool) int {
 	tty, err := openTTYFunc()
 	if err != nil {
 		emitter.finish(protocol.Failure("无法打开 /dev/tty：" + err.Error()))
@@ -109,11 +130,24 @@ func runStorage(request protocol.Request, emitter *emitter) int {
 	}
 	defer func() { _ = tty.Close() }()
 
-	application := newApplication(tty, request)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	installSignalHandler(tty, cancel, emitter)
 
+	if !noTUI && strings.TrimSpace(os.Getenv("TERM")) != "" {
+		home, _ := userHomeDir()
+		mode := saf.DetectMode(ctx, commandRunner)
+		client := saf.NewWithMode(commandRunner, home, mode)
+		if err := storageui.Run(ctx, tty, storageui.ClientManager{Client: client}); err != nil {
+			fmt.Fprintf(tty, "\n出错：%v\n", err)
+			emitter.finish(protocol.Failure(err.Error()))
+			return 1
+		}
+		emitter.finish(protocol.Success())
+		return 0
+	}
+
+	application := newApplication(tty, request)
 	if err := application.RunStorage(ctx); err != nil {
 		fmt.Fprintf(tty, "\n出错：%v\n", err)
 		emitter.finish(protocol.Failure(err.Error()))
@@ -130,11 +164,11 @@ func openTTY() (*os.File, error) {
 
 // newApplication 构造交互 App（交互菜单与 --op storage 共用）。
 func newApplication(tty *os.File, request protocol.Request) *app.App {
-	home, _ := os.UserHomeDir()
+	home, _ := userHomeDir()
 	session := ui.New(tty, tty)
 	session.Printf("文件扩展 v%s\n", version)
 	return app.New(session, app.Options{
-		Runner:  execx.OS{},
+		Runner:  commandRunner,
 		HomeDir: home,
 		Now:     time.Now,
 		Context: request.Context,

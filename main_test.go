@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/execx"
 	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/protocol"
+	"github.com/ddtftx1/trux-toolbox-plugin-filemanager-ext/internal/saf"
 )
 
 func requestJSON(t *testing.T, argv []string) string {
@@ -175,8 +178,9 @@ func TestRunWithoutOpKeepsInteractiveMenu(t *testing.T) {
 	}
 }
 
-// TestRunStorageOpUsesTTY 覆盖 --op storage 允许进入 SAF 交互界面。
-func TestRunStorageOpUsesTTY(t *testing.T) {
+// TestRunStorageOpNoTUI 覆盖 --op storage --no-tui 降级到行式界面（不依赖真实终端）。
+func TestRunStorageOpNoTUI(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
 	tty := fakeTTYFile(t, "0\n")
 	original := openTTYFunc
 	openTTYFunc = func() (*os.File, error) { return tty, nil }
@@ -186,11 +190,102 @@ func TestRunStorageOpUsesTTY(t *testing.T) {
 	})
 
 	var output bytes.Buffer
-	if code := runWith(strings.NewReader(requestJSON(t, []string{"--op", "storage"})), &output); code != 0 {
+	if code := runWith(strings.NewReader(requestJSON(t, []string{"--op", "storage", "--no-tui"})), &output); code != 0 {
 		t.Fatalf("exit = %d，期望 0；result=%q", code, output.String())
 	}
 	resp := parseResult(t, output.String())
 	if !resp.OK {
 		t.Errorf("resp = %+v", resp)
+	}
+}
+
+// runtimeFakeRunner 实现 execx.Runner，用于 main 层 saf-* 接线测试。
+type runtimeFakeRunner struct {
+	run func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error)
+}
+
+func (f runtimeFakeRunner) LookPath(name string) (string, error) { return "/fake/" + name, nil }
+
+func (f runtimeFakeRunner) Run(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+	if f.run != nil {
+		return f.run(ctx, name, args, stdin)
+	}
+	return execx.Result{}, nil
+}
+
+func withFakeRuntime(t *testing.T, runner execx.Runner, home string) {
+	t.Helper()
+	originalRunner, originalHome := commandRunner, userHomeDir
+	commandRunner = runner
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() {
+		commandRunner = originalRunner
+		userHomeDir = originalHome
+	})
+}
+
+// TestRunWithSAFRoots 覆盖 main 层 --op saf-roots 接线（注入 fake termux-api）。
+func TestRunWithSAFRoots(t *testing.T) {
+	home := t.TempDir()
+	runner := runtimeFakeRunner{}
+	withFakeRuntime(t, runner, home)
+
+	client := saf.NewWithMode(runner, home, saf.ModeLegacy)
+	if err := client.AddStored(saf.StoredDir{Name: "Download", URI: "content://root/download"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	request := requestJSON(t, []string{"--op", "saf-roots"})
+	if code := runWith(strings.NewReader(request), &output); code != 0 {
+		t.Fatalf("exit = %d，result=%q", code, output.String())
+	}
+	resp := parseResult(t, output.String())
+	if !resp.OK {
+		t.Fatalf("resp = %+v", resp)
+	}
+	data, ok := resp.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("Data 类型 = %T", resp.Data)
+	}
+	roots := data["roots"].([]any)
+	if len(roots) != 1 || roots[0].(map[string]any)["label"] != "Download" {
+		t.Fatalf("roots = %#v", roots)
+	}
+	if strings.Count(output.String(), "\n") != 1 {
+		t.Errorf("saf-* stdout 只能有一行：%q", output.String())
+	}
+}
+
+// TestRunWithSAFList 覆盖 main 层 --op saf-list 接线。
+func TestRunWithSAFList(t *testing.T) {
+	home := t.TempDir()
+	runner := runtimeFakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
+		if name == "termux-saf-ls" {
+			return execx.Result{Stdout: []byte(`[{"name":"a.txt","type":"text/plain","uri":"content://root/D/a.txt","length":7,"last_modified":1700000000000}]`)}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	withFakeRuntime(t, runner, home)
+
+	client := saf.NewWithMode(runner, home, saf.ModeLegacy)
+	if err := client.AddStored(saf.StoredDir{Name: "D", URI: "content://root/D"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	request := requestJSON(t, []string{"--op", "saf-list", "--path", "saf:/D"})
+	if code := runWith(strings.NewReader(request), &output); code != 0 {
+		t.Fatalf("exit = %d，result=%q", code, output.String())
+	}
+	resp := parseResult(t, output.String())
+	data := resp.Data.(map[string]any)
+	entries := data["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v", entries)
+	}
+	entry := entries[0].(map[string]any)
+	if entry["name"] != "a.txt" || entry["dir"] != false || entry["size"] != float64(7) || entry["mtime"] != float64(1700000000) {
+		t.Errorf("entry = %#v", entry)
 	}
 }

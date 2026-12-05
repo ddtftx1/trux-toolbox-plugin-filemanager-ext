@@ -53,11 +53,11 @@ func TestManifestFusionFields(t *testing.T) {
 	if doc.Name != "filemanager-ext" || doc.Display != "文件扩展" {
 		t.Errorf("name/display = %q/%q", doc.Name, doc.Display)
 	}
-	if doc.Version != "0.2.0" {
-		t.Errorf("manifest version = %q，期望 0.2.0", doc.Version)
+	if doc.Version != "0.3.0" {
+		t.Errorf("manifest version = %q，期望 0.3.0", doc.Version)
 	}
-	if version != "0.2.0" {
-		t.Errorf("main.version = %q，期望 0.2.0", version)
+	if version != "0.3.0" {
+		t.Errorf("main.version = %q，期望 0.3.0", version)
 	}
 	if doc.Entry != "bin/filemanager-ext" {
 		t.Errorf("entry = %q", doc.Entry)
@@ -82,44 +82,88 @@ func TestManifestFusionFields(t *testing.T) {
 
 func TestManifestCapabilities(t *testing.T) {
 	doc := loadManifest(t)
-	byKind := map[string]capability{}
-	for _, cap := range doc.Capabilities {
-		byKind[cap.Kind] = cap
+
+	var unpackCap, packCap *capability
+	archiveCaps := 0
+	kinds := map[string]int{}
+	for i := range doc.Capabilities {
+		cap := &doc.Capabilities[i]
+		kinds[cap.Kind]++
+		if cap.Kind != "archive" {
+			continue
+		}
+		archiveCaps++
+		ops := strings.Join(cap.Ops, ",")
+		switch ops {
+		case "unpack":
+			unpackCap = cap
+		case "pack":
+			packCap = cap
+		default:
+			t.Errorf("archive capability ops = %v，只允许单独 unpack 或 pack", cap.Ops)
+		}
+	}
+	if archiveCaps != 2 {
+		t.Fatalf("archive capability 数量 = %d，期望 2（unpack/pack 各一条）", archiveCaps)
+	}
+	if unpackCap == nil || packCap == nil {
+		t.Fatalf("缺少 unpack 或 pack capability：%+v", doc.Capabilities)
 	}
 
-	archive, ok := byKind["archive"]
-	if !ok {
-		t.Fatal("缺少 archive capability")
-	}
-	if strings.Join(archive.Ops, ",") != "unpack,pack" {
-		t.Errorf("archive.ops = %v", archive.Ops)
-	}
-	mainBuiltin := map[string]bool{".zip": true, ".7z": true, ".tar.gz": true, ".rar": true}
-	required := []string{
+	mainBuiltin := map[string]bool{".zip": true, ".7z": true, ".tar.gz": true, ".rar": true, ".tgz": true}
+	unpackExpected := []string{
 		".tar", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.zst", ".tzst",
 		".gz", ".bz2", ".xz", ".zst", ".lz4",
 		".cab", ".iso", ".arj", ".lzh", ".lha", ".cpio", ".xar", ".wim", ".rpm", ".deb",
 	}
-	formatSet := map[string]bool{}
-	for _, format := range archive.Formats {
-		if mainBuiltin[format] {
-			t.Errorf("formats 不得包含主包内置格式：%s", format)
-		}
-		if format != strings.ToLower(format) || !strings.HasPrefix(format, ".") {
-			t.Errorf("formats 必须小写带点：%q", format)
-		}
-		formatSet[format] = true
-	}
-	for _, want := range required {
-		if !formatSet[want] {
-			t.Errorf("formats 缺少 %s", want)
-		}
-	}
-	if len(archive.Formats) != len(required) {
-		t.Errorf("formats 数量 = %d，期望 %d", len(archive.Formats), len(required))
+	packExpected := []string{
+		".tar", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".tar.zst", ".tzst",
+		".gz", ".bz2", ".xz", ".zst",
 	}
 
-	hashCap, ok := byKind["hash"]
+	checkSet := func(name string, got []string, expected []string) map[string]bool {
+		set := map[string]bool{}
+		for _, format := range got {
+			if mainBuiltin[format] {
+				t.Errorf("%s formats 不得包含主包内置格式：%s", name, format)
+			}
+			if format != strings.ToLower(format) || !strings.HasPrefix(format, ".") {
+				t.Errorf("%s formats 必须小写带点：%q", name, format)
+			}
+			set[format] = true
+		}
+		for _, want := range expected {
+			if !set[want] {
+				t.Errorf("%s formats 缺少 %s", name, want)
+			}
+		}
+		if len(got) != len(expected) {
+			t.Errorf("%s formats 数量 = %d，期望 %d", name, len(got), len(expected))
+		}
+		return set
+	}
+
+	unpackSet := checkSet("unpack", unpackCap.Formats, unpackExpected)
+	packSet := checkSet("pack", packCap.Formats, packExpected)
+
+	// P-EXT-03：压缩白名单不能包含只能解压的格式。
+	for _, notPack := range []string{".cab", ".iso", ".wim", ".lz4", ".deb"} {
+		if packSet[notPack] {
+			t.Errorf("pack 白名单不应包含 %s（只能解压）", notPack)
+		}
+		if !unpackSet[notPack] {
+			t.Errorf("unpack 应包含 %s", notPack)
+		}
+	}
+
+	hashCap, ok := func() (capability, bool) {
+		for _, cap := range doc.Capabilities {
+			if cap.Kind == "hash" {
+				return cap, true
+			}
+		}
+		return capability{}, false
+	}()
 	if !ok {
 		t.Fatal("缺少 hash capability")
 	}
@@ -127,15 +171,14 @@ func TestManifestCapabilities(t *testing.T) {
 		t.Errorf("hash.algos = %v", hashCap.Algos)
 	}
 	for _, algo := range hashCap.Algos {
-		if strings.Contains(algo, "SHA-256") || algo == "SHA-256" {
+		if strings.EqualFold(algo, "SHA-256") {
 			t.Errorf("algos 不得包含主包内置 SHA-256")
 		}
 	}
-
-	if _, ok := byKind["storage"]; !ok {
-		t.Error("缺少 storage capability")
+	if kinds["storage"] != 1 {
+		t.Errorf("storage capability 数量 = %d，期望 1", kinds["storage"])
 	}
-	if len(byKind) != 3 {
-		t.Errorf("capabilities 数量 = %d，期望 3", len(byKind))
+	if len(doc.Capabilities) != 4 {
+		t.Errorf("capabilities 总数 = %d，期望 4", len(doc.Capabilities))
 	}
 }
