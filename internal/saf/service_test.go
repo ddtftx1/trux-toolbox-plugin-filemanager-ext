@@ -302,18 +302,3 @@ func TestRemovePathExit2NeedsReauth(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
-
-func TestDetectMode(t *testing.T) {
-	legacy := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
-		return execx.Result{ExitCode: 1, Stderr: []byte("too many arguments")}, nil
-	}}
-	if got := DetectMode(context.Background(), legacy); got != ModeLegacy {
-		t.Errorf("DetectMode = %v，期望 legacy", got)
-	}
-	managedir := &fakeRunner{run: func(ctx context.Context, name string, args []string, stdin []byte) (execx.Result, error) {
-		return execx.Result{Stdout: []byte("Usage: termux-saf-managedir <command>\n  dirs\n  ls\n")}, nil
-	}}
-	if got := DetectMode(context.Background(), managedir); got != ModeManagedir {
-		t.Errorf("DetectMode = %v，期望 managedir", got)
-	}
-}

@@ -30,7 +30,7 @@ import (
 )
 
 // version 是包版本（与 manifest.json 保持一致）。
-const version = "0.3.0"
+const version = "0.3.1"
 
 // ttyPath 是交互界面使用的终端设备；主包已把真实终端交给附加包。
 const ttyPath = "/dev/tty"
@@ -82,8 +82,7 @@ func runFusion(request protocol.Request, emitter *emitter) int {
 	var response protocol.Response
 	if fusion.IsSAFOp(args.Op) {
 		home, _ := userHomeDir()
-		mode := saf.DetectMode(ctx, commandRunner)
-		client := saf.NewWithMode(commandRunner, home, mode)
+		client := saf.New(commandRunner, home)
 		response = fusion.ExecuteSAF(ctx, client, args)
 	} else {
 		response = fusion.Execute(ctx, commandRunner, args)
@@ -136,8 +135,7 @@ func runStorage(request protocol.Request, emitter *emitter, noTUI bool) int {
 
 	if !noTUI && strings.TrimSpace(os.Getenv("TERM")) != "" {
 		home, _ := userHomeDir()
-		mode := saf.DetectMode(ctx, commandRunner)
-		client := saf.NewWithMode(commandRunner, home, mode)
+		client := saf.New(commandRunner, home)
 		if err := storageui.Run(ctx, tty, storageui.ClientManager{Client: client}); err != nil {
 			fmt.Fprintf(tty, "\n出错：%v\n", err)
 			emitter.finish(protocol.Failure(err.Error()))

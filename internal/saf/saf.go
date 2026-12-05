@@ -1,10 +1,18 @@
 // Package saf 封装 Termux 的 termux-saf-* 命令（Android SAF 本地存储）。
 //
-// 两代 termux-api 接口：
-//   - legacy（本机实测可用，2026-12-05 termux-api 0.60.1）：
-//     termux-saf-dirs / ls / stat / read / write / create / mkdir / rm / managedir 是独立命令；
-//   - managedir 子命令（P-EXT-04 描述的新接口）：
-//     termux-saf-managedir dirs/ls/read/write/mkdir/rm，未知环境时仅在探测帮助成功时启用。
+// 本机实测（termux-api 0.60.1 / Termux:API 0.53.0）SAF 是一组**独立命令**，
+// 不存在 `termux-saf-managedir <子命令>` 接口：
+//   - termux-saf-dirs                    无参，stdout JSON 数组
+//   - termux-saf-ls <uri>                stdout JSON 数组
+//   - termux-saf-stat <uri>              stdout JSON 对象
+//   - termux-saf-read <uri>              stdout 文件内容
+//   - termux-saf-write <uri>             stdin 写入（覆盖已存在文件，本机脚本无文件参数）
+//   - termux-saf-create <parent> <name>  stdout 新文件 URI
+//   - termux-saf-mkdir <parent> <name>   stdout 新目录 URI
+//   - termux-saf-rm <uri>                exit 0/1/2
+//   - termux-saf-managedir               无参：弹系统选择器（仅 UI「添加目录」使用，服务路径禁止调用）
+//
+// 严格禁止用 `help` 子命令探测（本机脚本会报 too many argument count / Illegal number）。
 //
 // 关键约束：
 //   - termux-api 每次调用都会往 stderr 打无害噪声，判定成败只看 stdout + exit code；
@@ -47,16 +55,6 @@ const (
 	cmdCreate    = "termux-saf-create"
 	cmdMkdir     = "termux-saf-mkdir"
 	cmdRemove    = "termux-saf-rm"
-)
-
-// Mode 是 termux-api 的接口代际。
-type Mode int
-
-const (
-	// ModeLegacy 使用独立 termux-saf-* 命令（本机实测可用）。
-	ModeLegacy Mode = iota
-	// ModeManagedir 使用 termux-saf-managedir <子命令>（新接口）。
-	ModeManagedir
 )
 
 // ErrCanceled 表示用户在系统选择器里取消了（managedir 输出空 URI）。
@@ -122,40 +120,13 @@ type rawEntry struct {
 type Client struct {
 	Runner  execx.Runner
 	HomeDir string
-	// Mode 选择 termux-api 接口代际；New 默认 legacy。
-	Mode Mode
 	// Now 可注入时钟（测试添加时间）。
 	Now func() time.Time
 }
 
-// New 创建 legacy 模式的 SAF 客户端（本机实测可用）。
+// New 创建 SAF 客户端（本机实测的独立 termux-saf-* 命令接口）。
 func New(runner execx.Runner, homeDir string) *Client {
-	return NewWithMode(runner, homeDir, ModeLegacy)
-}
-
-// NewWithMode 创建指定接口代际的 SAF 客户端。
-func NewWithMode(runner execx.Runner, homeDir string, mode Mode) *Client {
-	return &Client{Runner: runner, HomeDir: homeDir, Mode: mode, Now: time.Now}
-}
-
-// DetectMode 探测 termux-api 是否支持 termux-saf-managedir 子命令接口。
-//
-// 旧接口上 `termux-saf-managedir help` 会以 "too many arguments" 退出；新接口会打印
-// 帮助并成功，因此用 help 的退出码 + 是否提到 dirs 子命令来判定（不会弹选择器）。
-func DetectMode(ctx context.Context, runner execx.Runner) Mode {
-	if runner == nil {
-		return ModeLegacy
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	result, err := runner.Run(probeCtx, cmdManagedir, []string{"help"}, nil)
-	if err != nil || result.ExitCode != 0 {
-		return ModeLegacy
-	}
-	if strings.Contains(string(result.Stdout), "dirs") {
-		return ModeManagedir
-	}
-	return ModeLegacy
+	return &Client{Runner: runner, HomeDir: homeDir, Now: time.Now}
 }
 
 // Available 报告 termux-api 的 SAF 命令是否可用。
@@ -167,11 +138,8 @@ func (c *Client) Available() bool {
 	return err == nil
 }
 
-// backend 返回当前接口代际的命令实现。
+// backend 返回底层命令实现（独立 termux-saf-* 命令，本机实测的唯一接口）。
 func (c *Client) backend() commandBackend {
-	if c.Mode == ModeManagedir {
-		return managedirBackend{client: c}
-	}
 	return legacyBackend{client: c}
 }
 
@@ -290,126 +258,6 @@ func (b legacyBackend) Remove(ctx context.Context, uri string) (int, error) {
 	return result.ExitCode, nil
 }
 
-// managedirBackend 使用 termux-saf-managedir 子命令（新接口，按 P-EXT-04 文档实现；
-// 本机当前 termux-api 为 legacy，未在真机验证过该分支）。
-type managedirBackend struct{ client *Client }
-
-func (b managedirBackend) run(ctx context.Context, args ...string) (execx.Result, error) {
-	return b.client.runCommand(ctx, defaultTimeout, cmdManagedir, args)
-}
-
-func (b managedirBackend) Roots(ctx context.Context) ([]Entry, error) {
-	result, err := b.run(ctx, "dirs")
-	if err != nil {
-		return nil, err
-	}
-	if result.ExitCode != 0 {
-		return nil, commandFailure("termux-saf-managedir dirs", result)
-	}
-	return parseEntries("termux-saf-managedir dirs", result.Stdout)
-}
-
-func (b managedirBackend) List(ctx context.Context, uri string) ([]Entry, error) {
-	result, err := b.run(ctx, "ls", uri)
-	if err != nil {
-		return nil, err
-	}
-	if result.ExitCode != 0 {
-		return nil, commandFailure("termux-saf-managedir ls", result)
-	}
-	return parseEntries("termux-saf-managedir ls", result.Stdout)
-}
-
-func (b managedirBackend) Stat(ctx context.Context, uri string) (Entry, error) {
-	result, err := b.run(ctx, "stat", uri)
-	if err != nil {
-		return Entry{}, err
-	}
-	if result.ExitCode != 0 {
-		return Entry{}, commandFailure("termux-saf-managedir stat", result)
-	}
-	return parseEntryObject("termux-saf-managedir stat", result.Stdout)
-}
-
-func (b managedirBackend) ReadTo(ctx context.Context, uri string, dst io.Writer) error {
-	result, err := b.client.runStream(ctx, defaultTimeout, cmdManagedir, []string{"read", uri}, nil, dst)
-	if err != nil {
-		return err
-	}
-	if result.ExitCode != 0 {
-		return commandFailure("termux-saf-managedir read", result)
-	}
-	return nil
-}
-
-func (b managedirBackend) WriteFrom(ctx context.Context, uri string, src io.Reader) error {
-	// 新接口 write 接受本地文件路径；*os.File 直接复用路径，否则落临时文件。
-	if named, ok := src.(interface{ Name() string }); ok {
-		result, err := b.run(ctx, "write", uri, named.Name())
-		if err != nil {
-			return err
-		}
-		if result.ExitCode != 0 {
-			return commandFailure("termux-saf-managedir write", result)
-		}
-		return nil
-	}
-	temp, err := os.CreateTemp("", "trux-saf-write-*")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败：%w", err)
-	}
-	tempName := temp.Name()
-	defer func() { _ = os.Remove(tempName) }()
-	if _, err := io.Copy(temp, src); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("写入临时文件失败：%w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("写入临时文件失败：%w", err)
-	}
-	result, err := b.run(ctx, "write", uri, tempName)
-	if err != nil {
-		return err
-	}
-	if result.ExitCode != 0 {
-		return commandFailure("termux-saf-managedir write", result)
-	}
-	return nil
-}
-
-func (b managedirBackend) Create(ctx context.Context, parentURI, name string) (string, error) {
-	// P-EXT-04 未列出 create 子命令；按与 legacy 对称的参数尝试。
-	result, err := b.run(ctx, "create", parentURI, name)
-	if err != nil {
-		return "", err
-	}
-	if result.ExitCode != 0 {
-		return "", commandFailure("termux-saf-managedir create", result)
-	}
-	return strings.TrimSpace(string(result.Stdout)), nil
-}
-
-func (b managedirBackend) Mkdir(ctx context.Context, parentURI, name string) (string, error) {
-	// P-EXT-04 表格写的是 `mkdir <uri>`，未给出 parent+name；这里按 legacy 对称实现，
-	// 若新接口语义不同需要按实际 help 修正（当前环境未安装新接口，无法验证）。
-	result, err := b.run(ctx, "mkdir", parentURI, name)
-	if err != nil {
-		return "", err
-	}
-	if result.ExitCode != 0 {
-		return "", commandFailure("termux-saf-managedir mkdir", result)
-	}
-	return strings.TrimSpace(string(result.Stdout)), nil
-}
-
-func (b managedirBackend) Remove(ctx context.Context, uri string) (int, error) {
-	result, err := b.run(ctx, "rm", uri)
-	if err != nil {
-		return -1, err
-	}
-	return result.ExitCode, nil
-}
-
 // runCommand 在指定超时内执行命令（stdout/stderr 捕获）。
 func (c *Client) runCommand(ctx context.Context, timeout time.Duration, name string, args []string) (execx.Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -454,6 +302,8 @@ func commandFailure(command string, result execx.Result) error {
 
 // Add 弹出系统目录选择器并保存到本地列表；用户取消返回 ErrCanceled。
 //
+// 注意：这是唯一调用 `termux-saf-managedir`（无参，会弹系统选择器）的地方，只允许
+// 来自交互式「添加目录」，saf-* 无交互服务路径禁止调用；测试必须注入 fake。
 // label 重名时自动加后缀（Download (2)）并持久化。
 func (c *Client) Add(ctx context.Context) (StoredDir, error) {
 	result, err := c.runCommand(ctx, managedirTimeout, cmdManagedir, nil)

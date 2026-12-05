@@ -345,7 +345,7 @@ func TestUnpackCabStillWorks(t *testing.T) {
 
 func newSAFClient(t *testing.T, home string, runner execx.Runner) *saf.Client {
 	t.Helper()
-	return saf.NewWithMode(runner, home, saf.ModeLegacy)
+	return saf.New(runner, home)
 }
 
 func encodeResponse(t *testing.T, response protocol.Response) map[string]any {

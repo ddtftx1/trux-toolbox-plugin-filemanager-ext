@@ -230,7 +230,7 @@ func TestRunWithSAFRoots(t *testing.T) {
 	runner := runtimeFakeRunner{}
 	withFakeRuntime(t, runner, home)
 
-	client := saf.NewWithMode(runner, home, saf.ModeLegacy)
+	client := saf.New(runner, home)
 	if err := client.AddStored(saf.StoredDir{Name: "Download", URI: "content://root/download"}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestRunWithSAFList(t *testing.T) {
 	}}
 	withFakeRuntime(t, runner, home)
 
-	client := saf.NewWithMode(runner, home, saf.ModeLegacy)
+	client := saf.New(runner, home)
 	if err := client.AddStored(saf.StoredDir{Name: "D", URI: "content://root/D"}); err != nil {
 		t.Fatal(err)
 	}
