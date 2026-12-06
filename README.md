@@ -15,17 +15,28 @@
 ## 目录约定
 
 ```
-.├── README.md                       本文件
-├── FIX-02-main-hotfix.md           主包热修提示词（BUG-016 / BUG-017）
-├── main.go / manifest.json / go.mod   附加包本体
+.
+├── README.md                            本文件
+├── BUILD-TARGET.md                      构建铁律（GOOS=android / SIGSYS），不是提示词
+├── main.go / manifest.json / go.mod     附加包本体
+├── main_test.go / manifest_test.go      单测
+├── scripts/build-deb.sh                 打包脚本
+├── internal/                            实现代码
+├── .github/                             CI 配置
+└── build/                               编译与打包输出（.gitignore）
 ```
 
-**这个目录里放两类东西：**
+**本目录只放代码与构建文件。** 所有针对本附加包的提示词（开发、修复、复审）已迁至：
 
-1. **针对本附加包的提示词**（开发、修复、复审）
-2. 附加包代码本身（进入实现阶段后）
+```
+../提示词/附加包/trux-toolbox-plugin-filemanager-ext/
+```
 
-主包的提示词不放这里（在 `../prompts/`），除非它跟本附加包直接相关——`FIX-02` 属于后者：虽然改的是主包代码，但它是为了附加包能正常安装/卸载/解压才修的。
+（2026-12-06 迁移：`CHG-EXT-001~003`、`FIX-02/05/06`、`M7`、`P-EXT-01~04`，共 11 个）
+
+`BUILD-TARGET.md` 保留在本仓库：它是构建与自检的操作约束（`scripts/build-deb.sh` 第 100 行直接引用），不是任务提示词。
+
+主包的提示词在 `../提示词/主包/trux-toolbox-core/`。`FIX-02-main-hotfix.md` 虽然改的是主包代码，但它是为了本包能正常安装/卸载/解压才修的，按归属放在本包目录下。
 
 ## 归属关系
 
